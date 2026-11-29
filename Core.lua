@@ -170,7 +170,7 @@ end
 -- Blizzard's window is touched, so when ours can't open Blizzard's simply opens or stays, and
 -- nothing is hidden for a window that then doesn't come.
 function ns.CanOpen(class)
-	if ns.BlizzardShowsLink() then return false end
+	if ns.BlizzardShowsOthers() then return false end
 	if not Build() then return false end
 	local ok, model = pcall(ns.Tree.Get, class or ns.PLAYER_CLASS)
 	return ok and model ~= nil
@@ -180,19 +180,19 @@ function ns.Toggle()
 	local frame = ns.GetFrame()
 	if not frame then return end
 	local window = frame:GetParent()
-	if not window:IsShown() and ns.BlizzardShowsLink() then return end
+	if not window:IsShown() and ns.BlizzardShowsOthers() then return end
 	window:SetShown(not window:IsShown())
 end
 
--- Whether Blizzard's window is showing a talent link, which it does through the view config we use: one clicked in
--- combat (Blizzard's window can't be hidden then) or one we couldn't read. Ours stays shut until Blizzard's closes:
--- opening it would load the view config under Blizzard's window, the action bar taint OpenBuildInOurs avoids. Showing
--- it from the talent key in combat gives the game's "not in combat" message. (Its own window, opened by the link,
--- closes ours: it's a center panel.)
-function ns.BlizzardShowsLink()
+-- Whether Blizzard's window is showing someone else's build: Inspect Talents or a talent link, opened in combat
+-- (Blizzard's window can't be hidden then) or one we couldn't read. Ours stays shut until Blizzard's closes: opening it
+-- could load the view config under Blizzard's window, the action bar taint OpenBuildInOurs avoids. Showing it from the
+-- talent key in combat gives the game's "not in combat" message. (Its own window, when it opens, closes ours: it's a
+-- center panel.)
+function ns.BlizzardShowsOthers()
 	local blizzard = PlayerSpellsFrame
-	if not (blizzard and blizzard:IsShown() and blizzard.GetInspectString) then return false end
-	return (blizzard:GetInspectString()) ~= nil
+	if not (blizzard and blizzard:IsShown() and blizzard.IsInspecting) then return false end
+	return blizzard:IsInspecting() and true or false
 end
 
 -- When our window last closed. On Forever, Blizzard's talent window is a "center" UI panel
@@ -276,23 +276,39 @@ local function AfterBlizzardToggle(suggestedTab, inspectUnit)
 	end
 end
 
--- Someone else's talents: a snapshot of the inspected player's build, shaped like a template
--- but never saved, with `inspected` set so the window shows it read-only. Nil if it can't be read.
+-- Someone else's talents, in two steps (see OpenBuildInOurs). First what they've bought, read from the inspect config
+-- alone (config -1) while Blizzard's window still shows it, not through the class's tree model. Nil if it can't be read.
 local INSPECT_CONFIG_ID = Constants.TraitConsts.INSPECT_TRAIT_CONFIG_ID
 
-function ns.ReadInspected(unit)
+function ns.SnapshotInspected(unit)
 	if not C_Traits.HasValidInspectData() then return end
 	local _, class = UnitClass(unit)
 	local name = GetUnitName(unit, true)
 	if not canaccessvalue(class) or not canaccessvalue(name) then return end
 	if not class or not ns.SPEC_BY_CLASS[class] or not name or name == "" then return end
-	local model = ns.Tree.Get(class)
-	if not model then return end
-	local ranks, choices = ns.Templates.ReadConfig(model, INSPECT_CONFIG_ID)
+	local treeID = C_ClassTalents.GetTraitTreeForSpec(ns.SpecForClass(class))
+	if not treeID then return end
+	local bought = {}
+	for _, nodeID in ipairs(C_Traits.GetTreeNodes(treeID) or {}) do
+		local info = C_Traits.GetNodeInfo(INSPECT_CONFIG_ID, nodeID)
+		local rank = info and info.ranksPurchased or 0
+		if rank > 0 then bought[nodeID] = info end
+	end
 	-- Their own unspent points, as Blizzard's inspect view shows them, not the level cap's.
-	local currencies = C_Traits.GetTreeCurrencyInfo(INSPECT_CONFIG_ID, model.treeID, false)
+	local currencies = C_Traits.GetTreeCurrencyInfo(INSPECT_CONFIG_ID, treeID, false)
 	local unspent = currencies and currencies[1] and currencies[1].quantity
-	return { class = class, name = name, ranks = ranks, choices = choices, unspent = unspent, inspected = true }
+	return { class = class, name = name, bought = bought, unspent = unspent }
+end
+
+-- Then, once Blizzard's window has gone, the build shaped like a template but never saved, with `inspected` set so the
+-- window shows it read-only: the ranks the class's tree model knows, as Templates.ReadConfig reads yours. Nil if the
+-- class's tree can't be read.
+function ns.ReadInspected(snapshot)
+	local model = ns.Tree.Get(snapshot.class)
+	if not model then return end
+	local ranks, choices = ns.Templates.ReadRanks(model, function(nodeID) return snapshot.bought[nodeID] end)
+	return { class = snapshot.class, name = snapshot.name, ranks = ranks, choices = choices, unspent = snapshot.unspent,
+		inspected = true }
 end
 
 -- A talent link's build: the link's options are "specID:level:string", the string in Blizzard's loadout format,
@@ -322,9 +338,9 @@ local function ReadLinkHeader(linkOptions)
 	return class, level, stream
 end
 
--- Whether a link looks readable, from its header alone (see OpenBuildInOurs).
+-- The link's options if it looks readable, from its header alone (see OpenBuildInOurs); nil if not.
 function ns.LinkReadable(linkOptions)
-	return ReadLinkHeader(linkOptions) ~= nil
+	if ReadLinkHeader(linkOptions) then return linkOptions end
 end
 
 function ns.ReadLink(linkOptions)
@@ -359,34 +375,37 @@ function ns.ReadLink(linkOptions)
 end
 
 -- Inspect Talents and talent links open Blizzard's window on someone else's build; these run after it and open ours on
--- that build in its place. If the build can't be read, Blizzard's window stays. In combat, a Blizzard
--- window that did open stays (hiding a UI panel then isn't safe). If Blizzard's was refused (its ShowUIPanel needs
--- secure code in combat), ours opens on the build instead: ours isn't a UI panel, so Show works then, as for the
--- talent key.
--- A link is the exception: Blizzard's window shows it through the view config we use, and reading the build can reload
--- that config (Tree.Get, the first time a class is read). Blizzard's window then rebuilds itself inside our call
--- (ClassTalentsFrameMixin:OnTraitConfigUpdated, for the config it shows), and closing it afterwards carries that taint
--- into every action bar (its OnHide reads the rebuilt state, then writes the bars' showAllButtons), so a bar changing
--- in combat later is blocked (BugGrabber and an in-game probe, 18 Nov). So `readable`, if given, checks the build without
--- the view config, and Blizzard's window is closed before the build is read; if it then can't be, the game's error
--- message says so, as Blizzard's window has gone.
-local function OpenBuildInOurs(read, readable, ...)
+-- that build in its place. In combat, a Blizzard window that did open stays (hiding a UI panel then isn't safe). If
+-- Blizzard's was refused (its ShowUIPanel needs secure code in combat), ours opens on the build instead: ours isn't a
+-- UI panel, so Show works then, as for the talent key.
+-- Nothing that can load the view config runs while Blizzard's window is up: reading the build through the class's tree
+-- (Tree.Get, the first time a class is read) does, and with Blizzard's window on that tree (a link shows through the
+-- view config itself; Inspect on the same class's tree, 29 Nov) Blizzard's window rebuilds itself inside our call.
+-- Closing it afterwards carries that taint into every action bar (its OnHide reads the rebuilt state, then writes the
+-- bars' showAllButtons), so a bar changing in combat later is blocked (BugGrabber and in-game probes, 18 and 29 Nov).
+-- So `prepare` reads what it can without the view config (nil if the build can't be read: Blizzard's window stays),
+-- our window is built (it touches no config; if it can't be, Blizzard's stays), Blizzard's is closed, and only then is
+-- the build read through the tree; if it then can't be shown, `failed` (the game's error message) says so, as
+-- Blizzard's window has gone.
+local function OpenBuildInOurs(prepare, read, failed, ...)
 	local blizzard = PlayerSpellsFrame
 	local blizzardShown = blizzard and blizzard:IsShown()
 	if blizzardShown and InCombatLockdown() then return end
-	local closedFirst = blizzardShown and readable ~= nil
-	if closedFirst then
-		if not readable(...) then return end
-		HideUIPanel(blizzard)
+	local prepared = prepare(...)
+	if not prepared or not ns.GetFrame() then return end
+	if blizzardShown then HideUIPanel(blizzard) end
+	-- Blizzard's window has gone by now, so an error reading the build still ends in the message, and is reported.
+	local ok, build = pcall(read, prepared)
+	if not ok then
+		geterrorhandler()(build)
+		build = nil
 	end
-	local build = read(...)
 	if not build or not ns.CanOpen(build.class) then
-		if closedFirst then UIErrorsFrame:AddExternalErrorMessage(ns.L.LINK_FAILED) end
+		if blizzardShown then UIErrorsFrame:AddExternalErrorMessage(failed) end
 		return
 	end
 	local window = ns.GetFrame():GetParent()
 	if blizzardShown then
-		if not closedFirst then HideUIPanel(blizzard) end
 		ShowAfterBlizzard(window)
 	else
 		window:Show()
@@ -398,13 +417,13 @@ end
 -- Inspect Talents (right-click a player, Interact) waits for the inspect data, then calls
 -- PlayerSpellsUtil.OpenToClassTalentsTab(unit); the build is read while the inspect data is still there.
 local function AfterBlizzardInspect(inspectUnit)
-	if inspectUnit then OpenBuildInOurs(ns.ReadInspected, nil, inspectUnit) end
+	if inspectUnit then OpenBuildInOurs(ns.SnapshotInspected, ns.ReadInspected, ns.L.INSPECT_FAILED, inspectUnit) end
 end
 
 -- A talent link clicked in chat calls PlayerSpellsUtil.InspectLoadout(linkOptions) (ItemRefHandlers.lua). Blizzard
--- allows one handler per link type, so this is a post-hook too.
+-- allows one handler per link type, so this is a post-hook too. Its header is read without the view config.
 local function AfterBlizzardLink(linkOptions)
-	OpenBuildInOurs(ns.ReadLink, ns.LinkReadable, linkOptions)
+	OpenBuildInOurs(ns.LinkReadable, ns.ReadLink, ns.L.LINK_FAILED, linkOptions)
 end
 
 ns.On("PLAYER_LOGIN", function()

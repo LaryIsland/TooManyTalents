@@ -97,9 +97,14 @@ end
 
 -- The player's own ranks on a config, as a new template's tables.
 function Templates.ReadConfig(model, configID)
+	return Templates.ReadRanks(model, function(nodeID) return C_Traits.GetNodeInfo(configID, nodeID) end)
+end
+
+-- Ranks and choices from node info (`infoFor(nodeID)`, nil for nothing bought), for the nodes the tree model knows.
+function Templates.ReadRanks(model, infoFor)
 	local ranks, choices = {}, {}
 	for nodeID, node in pairs(model.nodes) do
-		local info = C_Traits.GetNodeInfo(configID, nodeID)
+		local info = infoFor(nodeID)
 		local rank = info and info.ranksPurchased or 0
 		if rank > 0 then
 			ranks[nodeID] = math.min(rank, node.maxRanks)
