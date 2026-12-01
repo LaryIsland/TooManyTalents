@@ -405,20 +405,132 @@ local function OpenBuildInOurs(prepare, read, failed, ...)
 		return
 	end
 	local window = ns.GetFrame():GetParent()
+	-- Opening, the window shows the build in place of its last screen (Frame:OnShow), so the tree loads once.
+	ns.openingBuild = build
 	if blizzardShown then
 		ShowAfterBlizzard(window)
 	else
 		window:Show()
 	end
-	-- Shown first: opening the window shows the last screen, so the build goes in after.
-	ns.GetFrame():ShowTemplate(build)
+	-- Already open (no OnShow): shown in place.
+	if ns.openingBuild then
+		ns.openingBuild = nil
+		ns.GetFrame():ShowTemplate(build)
+	end
 end
 
 -- Inspect Talents (right-click a player, Interact) waits for the inspect data, then calls
 -- PlayerSpellsUtil.OpenToClassTalentsTab(unit); the build is read while the inspect data is still there.
-local function AfterBlizzardInspect(inspectUnit)
-	if inspectUnit then OpenBuildInOurs(ns.SnapshotInspected, ns.ReadInspected, ns.L.INSPECT_FAILED, inspectUnit) end
+-- On Forever that INSPECT_READY can come before their talents do: Blizzard's window first shows whatever the inspect
+-- config last held (nothing on the first inspect of a session, the last player inspected after that) and reloads when
+-- the talents arrive with a later INSPECT_READY (Camelot Blizzard_ClassTalentsFrame.lua OnEvent). Hiding Blizzard's
+-- window ends the inspect (PlayerSpellsFrame OnHide, ClearInspectPlayer), so nothing more would come. So when the
+-- inspect config doesn't look like theirs yet, ours waits, with Blizzard's window kept (ours stays shut behind it,
+-- ns.BlizzardShowsOthers): on their INSPECT_READY and every INSPECT_POLL seconds it looks again, and after INSPECT_WAIT
+-- it reads the build as it is. Someone else's INSPECT_READY first (another addon inspecting in the background) means
+-- the inspect config now holds their talents, so it gives up and leaves it to Blizzard's window.
+local INSPECT_POLL, INSPECT_WAIT = 0.1, 3
+local lastInspect -- { guid, fingerprint }: whose build was last read, and what it was
+local pendingInspect -- { unit, guid, blizzardShown }: the inspect being waited for
+
+local function Fingerprint(snapshot)
+	local parts = {}
+	for nodeID, info in pairs(snapshot.bought) do
+		local entry = info.activeEntry and info.activeEntry.entryID
+		parts[#parts + 1] = nodeID .. ":" .. (info.ranksPurchased or 0) .. ":" .. tostring(entry)
+	end
+	table.sort(parts)
+	return table.concat(parts, ",") .. "/" .. tostring(snapshot.unspent)
 end
+
+-- `snapshot` is the one InspectArrived just read, if any, so it isn't read twice.
+local function PrepareInspected(unit, snapshot)
+	snapshot = snapshot or ns.SnapshotInspected(unit)
+	if snapshot then
+		local guid = UnitGUID(unit)
+		lastInspect = { guid = canaccessvalue(guid) and guid or nil, fingerprint = Fingerprint(snapshot) }
+	end
+	return snapshot
+end
+
+local function OpenInspected(unit, snapshot)
+	OpenBuildInOurs(PrepareInspected, ns.ReadInspected, ns.L.INSPECT_FAILED, unit, snapshot)
+end
+
+-- Whether the inspect config holds their talents: no inspect data, nothing bought (a tree that isn't their class's
+-- reads empty), or exactly the build last read for someone else means not yet. A build that can't be read for
+-- another reason (a secret name, a class we don't know) won't change by waiting, so it counts as arrived. Also returns
+-- the snapshot read, when arrived.
+local function InspectArrived(unit, guid)
+	if not C_Traits.HasValidInspectData() then return false end
+	local snapshot = ns.SnapshotInspected(unit)
+	if not snapshot then return true end
+	if not next(snapshot.bought) then return false end
+	if lastInspect and lastInspect.guid ~= guid and lastInspect.fingerprint == Fingerprint(snapshot) then return false end
+	return true, snapshot
+end
+
+-- Whether the inspect waited for is still the one asked for: the same player in that unit, and Blizzard's window (if
+-- it opened) still up on them.
+local function StillWanted(pending)
+	local guid = UnitGUID(pending.unit)
+	if not canaccessvalue(guid) or guid ~= pending.guid then return false end
+	if not pending.blizzardShown then return true end
+	local blizzard = PlayerSpellsFrame
+	return blizzard:IsShown() and blizzard.GetInspectUnit ~= nil and blizzard:GetInspectUnit() == pending.unit
+end
+
+local function TryPendingInspect(timedOut)
+	local pending = pendingInspect
+	if not pending then return end
+	if not StillWanted(pending) then
+		pendingInspect = nil
+		return
+	end
+	local arrived, snapshot = InspectArrived(pending.unit, pending.guid)
+	if arrived or timedOut then
+		pendingInspect = nil
+		OpenInspected(pending.unit, snapshot)
+	end
+end
+
+local function AfterBlizzardInspect(inspectUnit)
+	pendingInspect = nil
+	if not inspectUnit then return end
+	local blizzard = PlayerSpellsFrame
+	local blizzardShown = blizzard ~= nil and blizzard:IsShown()
+	local guid = UnitGUID(inspectUnit)
+	-- In combat Blizzard's window stays anyway (OpenBuildInOurs), and without a readable GUID there's nothing to wait on.
+	if (blizzardShown and InCombatLockdown()) or not guid or not canaccessvalue(guid) then
+		OpenInspected(inspectUnit)
+		return
+	end
+	local arrived, snapshot = InspectArrived(inspectUnit, guid)
+	if arrived then
+		OpenInspected(inspectUnit, snapshot)
+		return
+	end
+	local pending = { unit = inspectUnit, guid = guid, blizzardShown = blizzardShown }
+	pendingInspect = pending
+	local polls = math.floor(INSPECT_WAIT / INSPECT_POLL + 0.5)
+	local function Poll()
+		if pendingInspect ~= pending then return end
+		polls = polls - 1
+		TryPendingInspect(polls <= 0)
+		if pendingInspect == pending then C_Timer.After(INSPECT_POLL, Poll) end
+	end
+	C_Timer.After(INSPECT_POLL, Poll)
+end
+
+ns.On("INSPECT_READY", function(guid)
+	-- A secret GUID can't be told apart; the polling still looks.
+	if not pendingInspect or not canaccessvalue(guid) then return end
+	if guid == pendingInspect.guid then
+		TryPendingInspect(false)
+	else
+		pendingInspect = nil
+	end
+end)
 
 -- A talent link clicked in chat calls PlayerSpellsUtil.InspectLoadout(linkOptions) (ItemRefHandlers.lua). Blizzard
 -- allows one handler per link type, so this is a post-hook too. Its header is read without the view config.

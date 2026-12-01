@@ -194,8 +194,19 @@ function Frame:OnLoad()
 end
 
 function Frame:OnShow()
-	-- The window opens where you last had it this session.
-	self:ShowLastScreen()
+	-- The window opens where you last had it this session, or on the build it's opening for (Inspect Talents, a link;
+	-- Core.lua OpenBuildInOurs): one tree load, not the last screen's thrown away under it.
+	local build = ns.openingBuild
+	ns.openingBuild = nil
+	-- Shown again in the moment Blizzard's window closed it (ns.quietOpen), the build is a switch to the player, as
+	-- the window never closed for them: it gets the switch sound (NoteView); a last screen coming back doesn't.
+	local quiet = ns.quietOpen
+	ns.quietOpen = nil
+	local shown = build and self:ShowTemplate(build)
+	ns.quietOpen = quiet
+	if not shown then
+		self:ShowLastScreen()
+	end
 
 	TalentFrameBaseMixin.OnShow(self)
 	FrameUtil.RegisterFrameForEvents(self, SHOWN_EVENTS)
