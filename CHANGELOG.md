@@ -1,5 +1,10 @@
 # TooManyTalents
 
+## v1.1.3
+
+Fix hook causing taint whenever Blizzard's talent window opened.
+Fix inspecting players below level 10 waiting several seconds before opening.
+
 ## v1.1.2
 
 Fix the first inspect of a session creating incorrect UI.

@@ -14,6 +14,12 @@ SlashCmdList.TOOMANYTALENTS = function(input)
 		frame:GetParent():Show()
 		ns.Options.Show(frame)
 	else
+		--@do-not-package@
+		-- Dev-only commands (TaintProbe.lua): "/tmt taint [label]". Stripped from releases by the packager.
+		local word, rest = command:match("^(%S+)%s*(.*)$")
+		local dev = ns.DevCommands and ns.DevCommands[word]
+		if dev then dev(rest) return end
+		--@end-do-not-package@
 		ns.Print(L.USAGE)
 	end
 end

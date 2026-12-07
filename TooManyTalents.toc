@@ -29,3 +29,6 @@ UI\Menus.lua
 UI\Options.lua
 UI\Frame.xml
 Commands.lua
+#@do-not-package@
+TaintProbe.lua
+#@end-do-not-package@

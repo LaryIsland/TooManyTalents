@@ -16,8 +16,10 @@ local EDGE_SUFFICIENT = Enum.TraitEdgeType.SufficientForAvailability
 -- Talents are 600 units apart. A node further than this from every other on either axis is misplaced in the game's
 -- data (Hunter's Improved Serpent Sting) and is left out, as Talented does (Talented/forever.lua:78-92).
 local OUTLIER_DISTANCE = 1500
--- The level of the first talent point, used only if the game doesn't say how many points the level cap gives.
+-- The level of the first talent point: for the level cap's points if the game doesn't say how many, and to know an
+-- inspected player below it has no talents (Core.lua SnapshotInspected).
 local FIRST_TALENT_LEVEL = 10
+ns.FIRST_TALENT_LEVEL = FIRST_TALENT_LEVEL
 
 local models = {}
 

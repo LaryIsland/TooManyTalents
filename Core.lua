@@ -251,6 +251,14 @@ local function ShowAfterBlizzard(window)
 	end
 end
 
+--@do-not-package@
+-- Dev build only: ns.TaintStep checks Blizzard's window for our taint after each step (TaintProbe.lua). This and every
+-- Step call are in do-not-package blocks, so the packager strips them from releases.
+local function Step(label)
+	if ns.TaintStep then ns.TaintStep(label) end
+end
+--@end-do-not-package@
+
 -- Anything that opens Blizzard's talents through TogglePlayerSpellsFrame (other addons, macros) opens ours in place of
 -- Blizzard's; the talent key and micro button go straight to ours (below). This runs after
 -- Blizzard's own toggle, so Blizzard's code stays untainted. In combat Blizzard's window is left alone, as hiding a UI
@@ -261,7 +269,13 @@ local function AfterBlizzardToggle(suggestedTab, inspectUnit)
 	local blizzard = PlayerSpellsFrame
 	local blizzardShown = blizzard and blizzard:IsShown() and blizzard:IsFrameTabActive(suggestedTab)
 	if blizzardShown then
+		--@do-not-package@
+		Step("toggle hook: before HideUIPanel")
+		--@end-do-not-package@
 		HideUIPanel(blizzard)
+		--@do-not-package@
+		Step("toggle hook: after HideUIPanel")
+		--@end-do-not-package@
 		-- Blizzard's opening just closed ours if it was open (above): then the call was to close it, so it stays
 		-- closed, with its own close sound. Toggling here would reopen it.
 		if windowHiddenAt == GetTime() then
@@ -281,11 +295,17 @@ end
 local INSPECT_CONFIG_ID = Constants.TraitConsts.INSPECT_TRAIT_CONFIG_ID
 
 function ns.SnapshotInspected(unit)
-	if not C_Traits.HasValidInspectData() then return end
 	local _, class = UnitClass(unit)
 	local name = GetUnitName(unit, true)
 	if not canaccessvalue(class) or not canaccessvalue(name) then return end
 	if not class or not ns.SPEC_BY_CLASS[class] or not name or name == "" then return end
+	-- Below the first talent level they can have no talents, so there's nothing to read or wait for: an empty build,
+	-- marked so the wait below doesn't take it for talents not arrived yet.
+	local level = UnitLevel(unit)
+	if canaccessvalue(level) and level and level > 0 and level < ns.FIRST_TALENT_LEVEL then
+		return { class = class, name = name, bought = {}, unspent = 0, noTalents = true }
+	end
+	if not C_Traits.HasValidInspectData() then return end
 	local treeID = C_ClassTalents.GetTraitTreeForSpec(ns.SpecForClass(class))
 	if not treeID then return end
 	local bought = {}
@@ -388,14 +408,31 @@ end
 -- the build read through the tree; if it then can't be shown, `failed` (the game's error message) says so, as
 -- Blizzard's window has gone.
 local function OpenBuildInOurs(prepare, read, failed, ...)
+	--@do-not-package@
+	Step("open build: start")
+	--@end-do-not-package@
 	local blizzard = PlayerSpellsFrame
 	local blizzardShown = blizzard and blizzard:IsShown()
 	if blizzardShown and InCombatLockdown() then return end
 	local prepared = prepare(...)
+	--@do-not-package@
+	Step("open build: after prepare")
+	--@end-do-not-package@
 	if not prepared or not ns.GetFrame() then return end
-	if blizzardShown then HideUIPanel(blizzard) end
+	--@do-not-package@
+	Step("open build: after GetFrame")
+	--@end-do-not-package@
+	if blizzardShown then
+		HideUIPanel(blizzard)
+		--@do-not-package@
+		Step("open build: after HideUIPanel")
+		--@end-do-not-package@
+	end
 	-- Blizzard's window has gone by now, so an error reading the build still ends in the message, and is reported.
 	local ok, build = pcall(read, prepared)
+	--@do-not-package@
+	Step("open build: after read")
+	--@end-do-not-package@
 	if not ok then
 		geterrorhandler()(build)
 		build = nil
@@ -417,6 +454,9 @@ local function OpenBuildInOurs(prepare, read, failed, ...)
 		ns.openingBuild = nil
 		ns.GetFrame():ShowTemplate(build)
 	end
+	--@do-not-package@
+	Step("open build: after show")
+	--@end-do-not-package@
 end
 
 -- Inspect Talents (right-click a player, Interact) waits for the inspect data, then calls
@@ -459,11 +499,12 @@ end
 
 -- Whether the inspect config holds their talents: no inspect data, nothing bought (a tree that isn't their class's
 -- reads empty), or exactly the build last read for someone else means not yet. A build that can't be read for
--- another reason (a secret name, a class we don't know) won't change by waiting, so it counts as arrived. Also returns
--- the snapshot read, when arrived.
+-- another reason (a secret name, a class we don't know) won't change by waiting, so it counts as arrived, as does a
+-- player below the first talent level (nothing to arrive). Also returns the snapshot read, when arrived.
 local function InspectArrived(unit, guid)
-	if not C_Traits.HasValidInspectData() then return false end
 	local snapshot = ns.SnapshotInspected(unit)
+	if snapshot and snapshot.noTalents then return true, snapshot end
+	if not C_Traits.HasValidInspectData() then return false end
 	if not snapshot then return true end
 	if not next(snapshot.bought) then return false end
 	if lastInspect and lastInspect.guid ~= guid and lastInspect.fingerprint == Fingerprint(snapshot) then return false end
@@ -495,6 +536,9 @@ local function TryPendingInspect(timedOut)
 end
 
 local function AfterBlizzardInspect(inspectUnit)
+	--@do-not-package@
+	Step("inspect hook: start")
+	--@end-do-not-package@
 	pendingInspect = nil
 	if not inspectUnit then return end
 	local blizzard = PlayerSpellsFrame
@@ -512,11 +556,12 @@ local function AfterBlizzardInspect(inspectUnit)
 	end
 	local pending = { unit = inspectUnit, guid = guid, blizzardShown = blizzardShown }
 	pendingInspect = pending
-	local polls = math.floor(INSPECT_WAIT / INSPECT_POLL + 0.5)
+	-- By the clock, not a count of polls: each poll reads their whole tree, and timers only fire on a frame, so 30
+	-- polls of 0.1 s took well over 3 s in game (5 to 10 s for a player below level 10, 6 Dec).
+	local deadline = GetTime() + INSPECT_WAIT
 	local function Poll()
 		if pendingInspect ~= pending then return end
-		polls = polls - 1
-		TryPendingInspect(polls <= 0)
+		TryPendingInspect(GetTime() >= deadline)
 		if pendingInspect == pending then C_Timer.After(INSPECT_POLL, Poll) end
 	end
 	C_Timer.After(INSPECT_POLL, Poll)
@@ -548,8 +593,12 @@ ns.On("PLAYER_LOGIN", function()
 	if PlayerSpellsUtil and PlayerSpellsUtil.InspectLoadout then
 		hooksecurefunc(PlayerSpellsUtil, "InspectLoadout", AfterBlizzardLink)
 	end
-	if PlayerSpellsFrame then
-		PlayerSpellsFrame:HookScript("OnShow", function() blizzardShownAt = GetTime() end)
+	-- A post-hook on its OnShow method (its XML script calls self:OnShow), not HookScript: a script hook runs inside
+	-- Show() before the window's children get their OnShow, and Blizzard's talent panel then built itself tainted by
+	-- us on every opening (taint probe, 6 Dec), which its OnHide carried into the action bars. hooksecurefunc gives
+	-- the taint back once the hook returns.
+	if PlayerSpellsFrame and PlayerSpellsFrame.OnShow then
+		hooksecurefunc(PlayerSpellsFrame, "OnShow", function() blizzardShownAt = GetTime() end)
 	end
 	-- The view config is shared with the game's talent links (Tree.viewHolds): note when it's loaded by
 	-- anything but us. Post-hooks on the game's API, so its callers run as before.

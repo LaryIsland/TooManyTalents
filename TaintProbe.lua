@@ -142,10 +142,25 @@ local function Record(kind, where, by)
 	probe.findings[#probe.findings + 1] = { kind = kind, at = Stamp(), where = where, by = by, recent = RecentCopy(12) }
 end
 
+-- Each scan that finds new taint of ours also gets a summary (fields per frame), uncapped: on 5 Dec one inspect filled
+-- all 400 findings in one frame with talent buttons, so what else turned tainted then wasn't recorded.
+local MAX_MOMENTS = 200
+
 local function Scan(targets, kind, depth)
 	local out, visited = {}, {}
 	for _, target in ipairs(targets) do ScanTable(target[1], target[2], out, depth, visited) end
-	for _, item in ipairs(out) do Record(kind, item[1], item[2]) end
+	local counts, any = {}, false
+	for _, item in ipairs(out) do
+		if item[2] == addonName and not seen[item[1]] then
+			local head = item[1]:match("^[^.]+") or item[1]
+			counts[head] = (counts[head] or 0) + 1
+			any = true
+		end
+		Record(kind, item[1], item[2])
+	end
+	if any and kind ~= "baseline" and probe and #probe.moments < MAX_MOMENTS then
+		probe.moments[#probe.moments + 1] = { at = Stamp(), kind = kind, counts = counts, recent = RecentCopy(12) }
+	end
 	return #out
 end
 
@@ -221,9 +236,11 @@ local function HookActions()
 			end
 		end
 	end
-	if PlayerSpellsFrame then
-		PlayerSpellsFrame:HookScript("OnShow", function() Note("Blizzard spells window shown"); SoonScan(true) end)
-		PlayerSpellsFrame:HookScript("OnHide", function() Note("Blizzard spells window hidden"); SoonScan(true) end)
+	-- Post-hooks on the methods, not HookScript: a script hook runs before the window's children get their OnShow or
+	-- OnHide, and so tainted them (6 Dec, Core.lua PLAYER_LOGIN).
+	if PlayerSpellsFrame and PlayerSpellsFrame.OnShow and PlayerSpellsFrame.OnHide then
+		hooksecurefunc(PlayerSpellsFrame, "OnShow", function() Note("Blizzard spells window shown"); SoonScan(true) end)
+		hooksecurefunc(PlayerSpellsFrame, "OnHide", function() Note("Blizzard spells window hidden"); SoonScan(true) end)
 	end
 	if TooManyTalentsKeyButton then
 		TooManyTalentsKeyButton:HookScript("OnClick", function(_, _, down) Note("talent key " .. (down and "down" or "up")) end)
@@ -240,7 +257,8 @@ ns.On("PLAYER_LOGIN", function()
 	if type(saved) ~= "table" then return end
 	saved.taintProbe = saved.taintProbe or {}
 	saved.taintProbe.previous = saved.taintProbe.current
-	saved.taintProbe.current = { started = date("%Y-%m-%d %H:%M:%S"), findings = {}, others = {}, sweeps = {} }
+	saved.taintProbe.current = { started = date("%Y-%m-%d %H:%M:%S"), findings = {}, others = {}, sweeps = {},
+		moments = {}, steps = {} }
 	probe = saved.taintProbe.current
 	HookActions()
 	Note("login")
@@ -292,6 +310,54 @@ local function Sweep(label)
 		recent = RecentCopy(20) }
 	ns.Print("Taint sweep: %d field(s) tainted by %s; saved for /reload", #found, addonName)
 	for i = 1, math.min(#found, 8) do ns.Print("  %s", found[i]) end
+end
+
+-- Steps inside our hooks on Blizzard's window (Core.lua calls ns.TaintStep, which is nil outside the dev build) ------
+-- On 5 Dec an Inspect Talents left Blizzard's talent panel (state, caches, the inspected tree's buttons) tainted by us,
+-- found a frame later. The hook does several things in that one frame (read the inspect config, HideUIPanel, read the
+-- build, show ours), so each step checks the panel at once: the first step whose check finds our taint is the door. The
+-- first check, before any of our code has done anything, tells whether Blizzard's own opening already ran tainted.
+local MAX_STEPS = 300
+local lastStepCount = 0
+
+local function StepTargets()
+	local list = {}
+	local spells = PlayerSpellsFrame
+	if type(spells) == "table" then
+		list[#list + 1] = { "PlayerSpellsFrame", spells }
+		local talents = rawget(spells, "TalentsFrame")
+		if type(talents) == "table" then list[#list + 1] = { "TalentsFrame", talents } end
+		local book = rawget(spells, "SpellBookFrame")
+		if type(book) == "table" then list[#list + 1] = { "SpellBookFrame", book } end
+	end
+	for _, name in ipairs({ "MultiBarBottomLeft", "MultiBar5", "StanceBar", "PlayerCastingBarFrame",
+			"OverlayPlayerCastingBarFrame", "MultiCastActionBarFrame" }) do
+		local t = _G[name]
+		if type(t) == "table" then list[#list + 1] = { name, t } end
+	end
+	return list
+end
+
+function ns.TaintStep(label)
+	if not probe then return end
+	Note("step " .. label)
+	local out, visited = {}, {}
+	for _, target in ipairs(StepTargets()) do ScanTable(target[1], target[2], out, 1, visited) end
+	local ours = {}
+	for _, item in ipairs(out) do
+		if item[2] == addonName then ours[#ours + 1] = item[1] end
+	end
+	table.sort(ours)
+	local examples = {}
+	for i = 1, math.min(#ours, 25) do examples[i] = ours[i] end
+	if #probe.steps < MAX_STEPS then
+		probe.steps[#probe.steps + 1] = { at = Stamp(), label = label, count = #ours, examples = examples }
+	end
+	if #ours > lastStepCount then
+		ns.Print("Taint step '%s': %d field(s) of Blizzard's window or bars tainted by %s (first: %s)", label, #ours,
+			addonName, ours[1])
+	end
+	lastStepCount = #ours
 end
 
 ns.DevCommands = ns.DevCommands or {}
