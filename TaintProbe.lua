@@ -219,6 +219,32 @@ local function HookFrameMethods(frame)
 	window:HookScript("OnHide", function() Note("TMT window hidden"); SoonScan(false) end)
 end
 
+-- Steps inside Blizzard's own opening. A post-hook on each of these runs as it returns, so the first step that finds
+-- our taint brackets the door; its stack says which path it was on.
+-- Order in an Inspect Talents opening (Blizzard_ClassTalentsFrame.lua OnShowBase, SharedTalentFrame.lua):
+-- SetInspectUnit, TrySetTab, then on Show: UpdateSpecBackground, UpdateTreeInfo, LoadTalentTreeInternal,
+-- LoadTalentTree, SetTalentTreeID, SetConfigID, RefreshConfigID, CheckSetSelectedConfigID, the same tree load again
+-- (refreshOnShow), OnShow, then PlayerSpellsFrame:OnShow.
+local function HookBlizzardChain()
+	local spells = PlayerSpellsFrame
+	local talents = type(spells) == "table" and rawget(spells, "TalentsFrame")
+	if type(talents) ~= "table" then return end
+	local function Hook(owner, ownerName, method)
+		if type(owner[method]) == "function" then
+			local label = ("blizzard %s:%s"):format(ownerName, method)
+			hooksecurefunc(owner, method, function() ns.TaintStep(label) end)
+		end
+	end
+	for _, method in ipairs({ "SetInspectUnit", "ClearInspectUnit", "TrySetTab", "SetTab", "UpdateTabs" }) do
+		Hook(spells, "PlayerSpellsFrame", method)
+	end
+	for _, method in ipairs({ "UpdateInspecting", "UpdateSpecBackground", "RefreshConfigID", "SetConfigID",
+			"SetTalentTreeID", "LoadTalentTree", "UpdateTreeInfo", "LoadTalentTreeInternal", "RefreshTreeHeaders",
+			"CheckSetSelectedConfigID", "OnShow" }) do
+		Hook(talents, "TalentsFrame", method)
+	end
+end
+
 local function HookActions()
 	for _, event in ipairs(EVENTS) do pcall(eventFrame.RegisterEvent, eventFrame, event) end
 	for _, event in ipairs(UNIT_EVENTS) do pcall(eventFrame.RegisterUnitEvent, eventFrame, event, "player") end
@@ -239,9 +265,13 @@ local function HookActions()
 	-- Post-hooks on the methods, not HookScript: a script hook runs before the window's children get their OnShow or
 	-- OnHide, and so tainted them (6 Dec, Core.lua PLAYER_LOGIN).
 	if PlayerSpellsFrame and PlayerSpellsFrame.OnShow and PlayerSpellsFrame.OnHide then
-		hooksecurefunc(PlayerSpellsFrame, "OnShow", function() Note("Blizzard spells window shown"); SoonScan(true) end)
+		hooksecurefunc(PlayerSpellsFrame, "OnShow", function()
+			Note("Blizzard spells window shown"); SoonScan(true)
+			ns.TaintStep("blizzard PlayerSpellsFrame:OnShow")
+		end)
 		hooksecurefunc(PlayerSpellsFrame, "OnHide", function() Note("Blizzard spells window hidden"); SoonScan(true) end)
 	end
+	HookBlizzardChain()
 	if TooManyTalentsKeyButton then
 		TooManyTalentsKeyButton:HookScript("OnClick", function(_, _, down) Note("talent key " .. (down and "down" or "up")) end)
 	end
@@ -317,8 +347,13 @@ end
 -- found a frame later. The hook does several things in that one frame (read the inspect config, HideUIPanel, read the
 -- build, show ours), so each step checks the panel at once: the first step whose check finds our taint is the door. The
 -- first check, before any of our code has done anything, tells whether Blizzard's own opening already ran tainted.
-local MAX_STEPS = 300
+local MAX_STEPS = 1000
+local MAX_STEPS_PER_LABEL = 40
+local MAX_STACKS = 60
 local lastStepCount = 0
+local stepsPerLabel = {}
+local stacksSaved = 0
+local lastStep
 
 local function StepTargets()
 	local list = {}
@@ -349,10 +384,28 @@ function ns.TaintStep(label)
 	end
 	table.sort(ours)
 	local examples = {}
-	for i = 1, math.min(#ours, 25) do examples[i] = ours[i] end
-	if #probe.steps < MAX_STEPS then
-		probe.steps[#probe.steps + 1] = { at = Stamp(), label = label, count = #ours, examples = examples }
+	for i = 1, math.min(#ours, 60) do examples[i] = ours[i] end
+	-- Blizzard's methods also run on events while its window is hidden, so routine steps are capped per label (and to
+	-- most of the total); a step whose count changed is always kept.
+	local changed = #ours ~= lastStepCount
+	stepsPerLabel[label] = (stepsPerLabel[label] or 0) + 1
+	local routineRoom = stepsPerLabel[label] <= MAX_STEPS_PER_LABEL and #probe.steps < MAX_STEPS - 200
+	local step = { at = Stamp(), label = label, count = #ours, examples = examples }
+	if #probe.steps < MAX_STEPS and (changed or routineRoom) then
+		-- The step before a change is the other edge of the bracket: kept even if the cap dropped it.
+		if changed and lastStep and not lastStep.kept then
+			lastStep.kept = true
+			probe.steps[#probe.steps + 1] = lastStep
+		end
+		-- Where it was called from, whenever the count changed: says which of Blizzard's paths it was on.
+		if changed and stacksSaved < MAX_STACKS then
+			stacksSaved = stacksSaved + 1
+			step.stack = debugstack(2, 14, 0)
+		end
+		step.kept = true
+		probe.steps[#probe.steps + 1] = step
 	end
+	lastStep = step
 	if #ours > lastStepCount then
 		ns.Print("Taint step '%s': %d field(s) of Blizzard's window or bars tainted by %s (first: %s)", label, #ours,
 			addonName, ours[1])

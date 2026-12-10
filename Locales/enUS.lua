@@ -41,12 +41,14 @@ L["MENU_SET_TARGET"] = "Set as target"
 L["MENU_CLEAR_TARGET"] = "Clear target"
 -- On your own talents, with a target set. %s is the target template's name.
 L["MENU_CLEAR_TARGET_NAMED"] = "Clear target (%s)"
+-- On your own talents, with a target set: Apply for the target, without opening it.
+L["MENU_LEARN_TARGET"] = "Learn target"
 L["MENU_IMPORT"] = "Import"
 L["MENU_EXPORT"] = "Export"
 L["MENU_OPTIONS"] = "Options"
 
 -- Why Apply is greyed out on a template, in its tooltip.
-L["APPLY_NEEDS_POINTS"] = "Needs %d talent |4point:points;, you have %d."
+L["APPLY_NO_POINTS"] = "You have no talent points to spend."
 L["APPLY_WOULD_REMOVE"] = "Has fewer points than you in %d |4talent:talents;. Applying can't remove talents."
 L["APPLY_UNSAVED"] = "Apply or undo your unsaved talent changes first."
 L["APPLY_NOTHING"] = "You already have every talent in this template."
@@ -55,6 +57,8 @@ L["APPLY_BUSY"] = "Learning talents..."
 
 -- Applying a template.
 L["APPLY_CONFIRM"] = "Learn %d talent |4point:points; from \"%s\"?"
+-- Short of points: what they cover of the template, then its whole count, then its name.
+L["APPLY_CONFIRM_PART"] = "Learn %d of the %d talent |4point:points; from \"%s\"?"
 L["APPLY_FAILED_STAGE"] = "Couldn't learn %d of the talent |4point:points; (points, requirements or tiers). Nothing was changed."
 L["APPLY_REJECTED"] = "The talent change was refused. Nothing was changed."
 L["APPLY_INTERRUPTED"] = "Learning talents failed or was interrupted. Nothing was changed."

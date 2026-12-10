@@ -84,19 +84,40 @@ function Frame:OnUpdate()
 	ns.TalentedStyle.Refresh(self)
 end
 
--- Shared:1472-1489, without the EventRegistry trigger (see OnUpdate), then our buttons' state and layout.
+-- Shared:1472-1489, without the EventRegistry trigger (see OnUpdate), then our buttons' state and layout. The buttons
+-- are made with their parent hidden all at once, rather than once per button (Frame.lua AcquireTalentButton).
 function Frame:LoadTalentTreeInternal()
 	self:ReleaseAllTalentButtons()
 	self:ClearInfoCaches()
 	self:SetZoomLevel(1)
 	self:SetPanOffset(0, 0)
+	self.ButtonsParent:Hide()
 	for _, nodeID in ipairs(self:GetTreeNodes()) do
 		self:InstantiateTalentButton(nodeID)
 	end
+	self.ButtonsParent:Show()
 	self:RefreshGates()
 	self:MarkTreeClean()
 	self:UpdateConfigButtonsState()
 	self:ApplyLayout()
+end
+
+-- Shared:628-646, made under our hidden frame (Frame.lua OwnSyncKeys); the choice flyout moves each into itself.
+function Frame:AcquireTalentDisplayFrame(talentType, specializedMixin, useLarge)
+	local templateType = self.getTemplateType(nil, talentType, useLarge)
+	local function TalentDisplayResetFunction(pool, display, isNew)
+		if isNew then
+			display:Init(self)
+		else
+			display:OnRelease()
+			Pool_HideAndClearAnchors(pool, display)
+		end
+	end
+	local pool = self.talentDisplayFramePool:GetOrCreatePool("BUTTON", self.hiddenParent, templateType,
+		TalentDisplayResetFunction, false, specializedMixin)
+	local display, isNew = pool:Acquire()
+	ns.OwnSyncKeysOnce(display)
+	return display, isNew
 end
 
 -- Gates and layering (Class:696-761) ------------------------------------------------------------------------------

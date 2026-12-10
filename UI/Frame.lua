@@ -26,6 +26,8 @@ local SHOWN_UNIT_EVENTS = { "UNIT_AURA", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELL
 
 -- How long a view config that won't load is left before it's tried again (Frame:EnsureView).
 local VIEW_RETRY_SECONDS = 2
+-- How long a spec switch has to start its cast before the spinner is taken off again (Frame:ActivateShownSpecGroup).
+local SPEC_SWITCH_START_SECONDS = 1
 
 -- Node events that only matter for a real config. On a template we refresh ourselves.
 local NODE_EVENTS = {
@@ -69,10 +71,10 @@ end
 -- window when the hooks open ours in its place).
 function Window:OnShow()
 	ns.WindowSound(true)
-	-- When it opened, for Frame:NoteView (no switch sound on opening). Not when it's shown again in the same moment
-	-- Blizzard's window closed it (ns.quietOpen): to the player it stayed open.
-	if not ns.quietOpen then self.tmtOpenedAt = GetTime() end
 	ns.UpdateMicroButton()
+	--@do-not-package@
+	if ns.SoundStep then ns.SoundStep("window OnShow done") end
+	--@end-do-not-package@
 end
 
 function Window:OnHide()
@@ -139,6 +141,9 @@ function Frame:OnLoad()
 	self.treeHeaderPool = CreateFramePool("FRAME", self, "ClassTalentTreeHeaderTemplate")
 	self.treeHeaders = {}
 	self.resetButtonPool = CreateFramePool("BUTTON", self, "TooManyTalentsTreeResetButtonTemplate")
+	-- Where the choice flyout's buttons are made (BlizzardCopy.lua AcquireTalentDisplayFrame).
+	self.hiddenParent = CreateFrame("Frame", nil, self)
+	self.hiddenParent:Hide()
 
 	self.ApplyButton:SetOnClickHandler(GenerateClosure(self.ApplyConfig, self))
 	self.UndoButton:SetOnClickHandler(GenerateClosure(self.RollbackConfig, self))
@@ -166,7 +171,11 @@ function Frame:OnLoad()
 
 	-- Blizzard's Activate asks for the spec group of the panel's selected tab (ClassTalentActiveSpecMixin:ActivateSpec,
 	-- GetTab()), but our one spec tab's ID is always 1: ours activates the group on show.
-	self.ActiveSpec.ActivateButton:SetOnClickHandler(GenerateClosure(self.ActivateShownSpecGroup, self))
+	local activate = self.ActiveSpec.ActivateButton
+	activate:SetOnClickHandler(GenerateClosure(self.ActivateShownSpecGroup, self))
+	activate:SetMotionScriptsWhileDisabled(true)
+	activate:HookScript("OnEnter", function(button) self:ShowActivateTooltip(button) end)
+	activate:HookScript("OnLeave", GameTooltip_Hide)
 
 	self.DisabledOverlay:ClearAllPoints()
 	self.DisabledOverlay:SetPoint("TOPLEFT", self.ClassBackground, "TOPLEFT")
@@ -201,6 +210,9 @@ function Frame:OnShow()
 	-- Shown again in the moment Blizzard's window closed it (ns.quietOpen), the build is a switch to the player, as
 	-- the window never closed for them: it gets the switch sound (NoteView); a last screen coming back doesn't.
 	local quiet = ns.quietOpen
+	-- When the window opened, for NoteView (no switch sound on opening). Set here, not in Window:OnShow: the game runs
+	-- this child's OnShow first (sound probe, 10 Dec). Not when shown again in the moment Blizzard's window closed it.
+	if not quiet then self:GetParent().tmtOpenedAt = GetTime() end
 	ns.quietOpen = nil
 	local shown = build and self:ShowTemplate(build)
 	ns.quietOpen = quiet
@@ -213,6 +225,9 @@ function Frame:OnShow()
 	FrameUtil.RegisterFrameForUnitEvents(self, SHOWN_UNIT_EVENTS, "player")
 	self:SetBackgroundAnimationsPlaying(true)
 	self:UpdateConfigButtonsState()
+	--@do-not-package@
+	if ns.SoundStep then ns.SoundStep("frame OnShow done") end
+	--@end-do-not-package@
 end
 
 function Frame:OnHide()
@@ -242,6 +257,9 @@ function Frame:OnEvent(event, ...)
 		self:UpdateTabs()
 		if self:IsShown() then self:RefreshChrome() end
 	elseif event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_REGEN_DISABLED" or event == "UNIT_AURA" then
+		-- PLAYER_REGEN_DISABLED comes just before the combat lockdown starts, so InCombatLockdown is still false then.
+		local inCombat = event == "PLAYER_REGEN_DISABLED" or (event ~= "PLAYER_REGEN_ENABLED" and InCombatLockdown())
+		self:UpdateActivateButton(inCombat)
 		self:UpdateConfigButtonsState()
 		self:UpdateAllButtons()
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
@@ -255,12 +273,7 @@ function Frame:OnEvent(event, ...)
 		-- group as it was (Blizzard's spec tab does the same on these events, Mainline
 		-- Blizzard_ClassSpecializationsFrame.lua:185). Only once nothing is being cast, so a failed press of another
 		-- spell while the switch is cast doesn't end it.
-		if not UnitCastingInfo("player") then
-			self:SetSpecSwitchCastBarActive(false)
-			if self.mode == "player" then
-				self:ShowPlayerTalents(self.specGroup)
-			end
-		end
+		if not UnitCastingInfo("player") then self:EndFailedSpecSwitch() end
 	end
 
 	TalentFrameBaseMixin.OnEvent(self, event, ...)
@@ -305,7 +318,7 @@ end
 
 -- The spec tab's sound whenever what's shown changes while the window is already open:
 -- between your talents (either spec group), templates, someone else's build and a talent link. Not when the window
--- opens (Window:OnShow notes when; showing its last screen or the build it opened for is part of opening), and not
+-- opens (Frame:OnShow notes when; showing its last screen or the build it opened for is part of opening), and not
 -- when the same thing is shown again (a refresh). Nor while it's shown again in the moment Blizzard's window closed it
 -- (ns.quietOpen, Inspect Talents or a link with ours open): its last screen comes back first, then the build, and only
 -- the build is a switch (one sound, not two). `key` is the template, or "player<spec group>".
@@ -313,7 +326,10 @@ function Frame:NoteView(key)
 	local window = self:GetParent()
 	if self.viewKey ~= nil and key ~= self.viewKey and window:IsShown() and window.tmtOpenedAt ~= GetTime()
 		and not ns.quietOpen then
-		PlaySound(self.switchSound)
+		local _, handle = PlaySound(self.switchSound)
+		--@do-not-package@
+		if ns.SoundStep then ns.SoundStep("our switch sound", handle) end
+		--@end-do-not-package@
 	end
 	self.viewKey = key
 end
@@ -461,6 +477,7 @@ function Frame:RefreshChrome()
 	-- Only Activate, on your other spec group: the spec tab already says which group is shown (no "Active" label).
 	self.ActiveSpec:SetShown(not isTemplate and GetNumSpecGroups() > 1 and not self:IsActiveTabSelected())
 	self.ActiveSpec:Refresh()
+	self:UpdateActivateButton()
 	self:UpdateTabs()
 	self:UpdateConfigButtonsState()
 	self:RefreshTreeHeaders()
@@ -648,6 +665,41 @@ end
 function Frame:ShouldInstantiateNode(nodeID, nodeInfo)
 	if nodeInfo.type == Enum.TraitNodeType.SubTreeSelection then return false end
 	return not (self.model and self.model.skipped[nodeID])
+end
+
+-- Synced animations (the border sheen, the search glow) share a start time per key, in a Blizzard table written by
+-- whoever plays the key first. Blizzard's panel reading our entry builds tainted, then taints the action bars when it
+-- hides, so ours get their own keys. Blizzard's pools call OnShow on a new frame that's already visible
+-- (FrameUtil.ReflectStandardScriptHandlers), so they're made out of sight.
+local function OwnSyncKeys(object)
+	if object.GetAnimationGroups then
+		for _, group in ipairs({ object:GetAnimationGroups() }) do
+			if group.PlaySynced then group.syncKey = "TooManyTalents:" .. (group.syncKey or "DEFAULT") end
+		end
+	end
+	if object.GetChildren then
+		for _, child in ipairs({ object:GetChildren() }) do OwnSyncKeys(child) end
+	end
+	if object.GetRegions then
+		for _, region in ipairs({ object:GetRegions() }) do OwnSyncKeys(region) end
+	end
+end
+
+function ns.OwnSyncKeysOnce(display)
+	if display and not display.tmtOwnSyncKeys then
+		OwnSyncKeys(display)
+		display.tmtOwnSyncKeys = true
+	end
+end
+
+function Frame:AcquireTalentButton(...)
+	local parent = self.ButtonsParent
+	local visible = parent:IsVisible()
+	if visible then parent:Hide() end
+	local button = TalentFrameBaseMixin.AcquireTalentButton(self, ...)
+	ns.OwnSyncKeysOnce(button)
+	if visible then parent:Show() end
+	return button
 end
 
 -- Currency and tree headers ----------------------------------------------------------------------------------------
@@ -871,11 +923,43 @@ function Frame:SetSpecSwitchCastBarActive(active)
 	self:SetCommitSpinnerShown(active)
 end
 
--- The Activate button: as Blizzard's ActivateSpec, for the spec group on show.
+function Frame:EndFailedSpecSwitch()
+	self:SetSpecSwitchCastBarActive(false)
+	if self.mode == "player" then
+		self:ShowPlayerTalents(self.specGroup)
+	end
+end
+
+-- Activate is greyed in combat, where the game refuses a switch, with the game's reason on hover.
+function Frame:UpdateActivateButton(inCombat)
+	if inCombat == nil then inCombat = InCombatLockdown() end
+	local button = self.ActiveSpec.ActivateButton
+	button:SetEnabled(not inCombat)
+	if GameTooltip:IsOwned(button) then self:ShowActivateTooltip(button) end
+end
+
+function Frame:ShowActivateTooltip(button)
+	if button:IsEnabled() then
+		if GameTooltip:IsOwned(button) then GameTooltip:Hide() end
+		return
+	end
+	GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+	GameTooltip_AddColoredLine(GameTooltip, ERR_TALENT_FAILED_IN_COMBAT, LIGHTBLUE_FONT_COLOR)
+	GameTooltip:Show()
+end
+
+-- The Activate button: as Blizzard's ActivateSpec, for the spec group on show. A switch the game refuses starts no
+-- cast, so no failure event would take the spinner off: the timer below does.
 function Frame:ActivateShownSpecGroup()
-	if self.mode ~= "player" or self:IsActiveTabSelected() then return end
+	if self.mode ~= "player" or self:IsActiveTabSelected() or InCombatLockdown() then return end
 	self:SetDisabledOverlayShown(true)
 	self:SetSpecSwitchCastBarActive(true)
+	-- This switch, so the check below is dropped once anything else ends it.
+	local switch = {}
+	self.tmtSpecSwitching = switch
+	C_Timer.After(SPEC_SWITCH_START_SECONDS, function()
+		if self.tmtSpecSwitching == switch and not UnitCastingInfo("player") then self:EndFailedSpecSwitch() end
+	end)
 	C_SpecializationInfo.SetActiveSpecGroup(self.specGroup)
 end
 

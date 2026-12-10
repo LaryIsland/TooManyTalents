@@ -15,13 +15,14 @@ Contract.LIST = {
 	-- each must still be a method of the Blizzard mixin it overrides, or ours would no longer be called.
 	overrides = {
 		TalentFrameBaseMixin = {
-			"AddCostToTooltip", "AnchorGate", "AttemptConfigOperation", "CanAfford", "ClearInfoCaches",
-			"CommitConfigInternal", "GetAndCacheCondInfo", "GetAndCacheEntryInfo", "GetAndCacheNodeInfo",
-			"GetConfigCommitErrorString", "GetFrameLevelForButton", "GetTraitTreeName", "IsLocked",
-			"LoadTalentTreeInternal", "OnEvent", "OnGateDisplayed", "OnHide", "OnLoad", "OnShow", "OnTraitConfigUpdated",
-			"OnUpdate", "PurchaseRank", "RefreshGates", "RefundAllRanks", "RefundRank", "RollbackConfig",
-			"SetCommitCompleteVisualsActive", "SetCommitStarted", "SetCommitVisualsActive", "SetConfigID", "SetSelection",
-			"ShouldDisplayGate", "ShouldInstantiateNode", "UpdateTalentButtonPosition", "UpdateTreeCurrencyInfo",
+			"AcquireTalentButton", "AcquireTalentDisplayFrame", "AddCostToTooltip", "AnchorGate",
+			"AttemptConfigOperation", "CanAfford", "ClearInfoCaches", "CommitConfigInternal", "GetAndCacheCondInfo",
+			"GetAndCacheEntryInfo", "GetAndCacheNodeInfo", "GetConfigCommitErrorString", "GetFrameLevelForButton",
+			"GetTraitTreeName", "IsLocked", "LoadTalentTreeInternal", "OnEvent", "OnGateDisplayed", "OnHide", "OnLoad",
+			"OnShow", "OnTraitConfigUpdated", "OnUpdate", "PurchaseRank", "RefreshGates", "RefundAllRanks",
+			"RefundRank", "RollbackConfig", "SetCommitCompleteVisualsActive", "SetCommitStarted",
+			"SetCommitVisualsActive", "SetConfigID", "SetSelection", "ShouldDisplayGate", "ShouldInstantiateNode",
+			"UpdateTalentButtonPosition", "UpdateTreeCurrencyInfo",
 		},
 		-- The class panel's, called on the panel by the talent buttons and the commit controls.
 		ClassTalentsFrameMixin = {

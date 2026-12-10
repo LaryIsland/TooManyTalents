@@ -181,18 +181,22 @@ local function ActionEntries(frame)
 		entries[#entries + 1] = entry
 		return entry
 	end
+	-- Greyed with the reason when it can't be learned now.
+	local function AddApply(text, template)
+		local plan, reason, isProblem = ns.Apply.Check(frame.model, template)
+		local entry = Add(text, function() ns.Apply.Start(frame.model, template) end)
+		entry.disabled = plan == nil
+		if not plan and reason then
+			entry.tooltip = ReasonTooltip(reason, isProblem)
+		end
+	end
 	local template = frame.template
 	if template and template.inspected then
 		-- Someone else's build: copied into a template of your own, named after them (numbered if taken).
 		Add(L.MENU_COPY_CURRENT, function() CopyInspected(frame, template) end)
 	elseif template then
 		if template.class == ns.PLAYER_CLASS then
-			local plan, reason, isProblem = ns.Apply.Check(frame.model, template)
-			local apply = Add(L.MENU_APPLY, function() ns.Apply.Start(frame.model, template) end)
-			apply.disabled = plan == nil
-			if not plan and reason then
-				apply.tooltip = ReasonTooltip(reason, isProblem)
-			end
+			AddApply(L.MENU_APPLY, template)
 			-- The target for your active spec's talents.
 			if ns.Target.IsTarget(template) then
 				Add(L.MENU_CLEAR_TARGET, function() ns.Target.Set(nil) end)
@@ -213,6 +217,10 @@ local function ActionEntries(frame)
 		end
 		local target = ns.Target.Get(frame.specGroup)
 		if target then
+			-- Learning goes to your active spec group, so only there.
+			if frame:IsActiveTabSelected() then
+				AddApply(L.MENU_LEARN_TARGET, target)
+			end
 			Add(L.MENU_CLEAR_TARGET_NAMED:format(target.name), function() ns.Target.Set(nil, frame.specGroup) end)
 		end
 	end

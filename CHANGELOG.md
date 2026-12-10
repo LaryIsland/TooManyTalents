@@ -1,5 +1,13 @@
 # TooManyTalents
 
+## v1.2.0
+
+Allow attempts to learn part of a template when you don't have enough points.
+Add "Learn target" as an action on your own talents.
+Fix action bar and spellbook errors in combat after Inspect Talents.
+Fix the talent window sometimes playing two sounds when it opens.
+Fix the spec switch spinner showing when the game refuses the switch.
+
 ## v1.1.3
 
 Fix hook causing taint whenever Blizzard's talent window opened.

@@ -211,15 +211,28 @@ local closeSoundHandle
 
 function ns.WindowSound(shown)
 	if shown then
-		if not ns.quietOpen then PlaySound(SOUNDKIT.UI_CLASS_TALENT_OPEN_WINDOW) end
+		if not ns.quietOpen then
+			local _, handle = PlaySound(SOUNDKIT.UI_CLASS_TALENT_OPEN_WINDOW)
+			--@do-not-package@
+			if ns.SoundStep then ns.SoundStep("our open sound", handle) end
+			--@end-do-not-package@
+		end
 	else
 		local _, handle = PlaySound(SOUNDKIT.UI_CLASS_TALENT_CLOSE_WINDOW)
 		closeSoundHandle = handle
+		--@do-not-package@
+		if ns.SoundStep then ns.SoundStep("our close sound", handle) end
+		--@end-do-not-package@
 	end
 end
 
--- When Blizzard's talent window last opened (a post-hook on its OnShow, set at login).
-local blizzardShownAt
+-- Whether Blizzard's talent window was up as of the last frame, read by our own frame's OnUpdate. Nothing of Blizzard's
+-- notes its opening for us: its XML OnShow script binds the method at load, so a post-hook on the method never runs
+-- (sound probe, 10 Dec), and a script hook on Blizzard's window is what we stay off.
+local blizzardShownLastFrame = false
+CreateFrame("Frame"):SetScript("OnUpdate", function()
+	blizzardShownLastFrame = PlayerSpellsFrame ~= nil and PlayerSpellsFrame:IsShown()
+end)
 
 -- After one of the hooks below has hidden Blizzard's window again: its sounds (its OnShow and OnHide play them
 -- unconditionally) are the last ones started, so they're stopped. That's its close sound, and its open sound only if it
@@ -227,21 +240,32 @@ local blizzardShownAt
 -- early. Sound handles are consecutive numbers, and a sound stopped in the frame it started is never heard (both
 -- confirmed in game); the current handle comes from a sound played and stopped at once.
 local function StopBlizzardSounds()
-	local count = blizzardShownAt == GetTime() and 2 or 1
+	local count = blizzardShownLastFrame and 1 or 2
 	local _, handle = PlaySound(SOUNDKIT.UI_CLASS_TALENT_OPEN_WINDOW)
 	if type(handle) ~= "number" then return end
 	StopSound(handle)
+	--@do-not-package@
+	if ns.SoundStep then
+		ns.SoundStep("stopping " .. count, handle, "shownLastFrame=" .. tostring(blizzardShownLastFrame))
+	end
+	--@end-do-not-package@
 	for previous = handle - count, handle - 1 do
 		if C_Sound.IsPlaying(previous) then StopSound(previous) end
 	end
+	--@do-not-package@
+	if ns.SoundStep then ns.SoundStep("stopped", handle) end
+	--@end-do-not-package@
 end
+
+-- Set while an inspect that waited opens ours: Blizzard's window opened frames earlier, and its open sound was heard.
+local blizzardOpenHeard
 
 -- Shows ours after a hook below has hidden Blizzard's window again (Blizzard's sounds stopped): with its own open
 -- sound, or with none if Blizzard's opening had just closed it (Inspect Talents or a link with ours open: to the
--- player it never closed, so its close sound is stopped too).
+-- player it never closed, so its close sound is stopped too) or Blizzard's open sound was already heard.
 local function ShowAfterBlizzard(window)
 	StopBlizzardSounds()
-	if windowHiddenAt == GetTime() then
+	if windowHiddenAt == GetTime() or blizzardOpenHeard then
 		if closeSoundHandle and C_Sound.IsPlaying(closeSoundHandle) then StopSound(closeSoundHandle) end
 		ns.quietOpen = true
 		window:Show()
@@ -249,6 +273,12 @@ local function ShowAfterBlizzard(window)
 	else
 		window:Show()
 	end
+	--@do-not-package@
+	if ns.SoundStep then
+		ns.SoundStep("shown", nil, ("hiddenNow=%s openHeard=%s"):format(tostring(windowHiddenAt == GetTime()),
+			tostring(blizzardOpenHeard)))
+	end
+	--@end-do-not-package@
 end
 
 --@do-not-package@
@@ -531,7 +561,9 @@ local function TryPendingInspect(timedOut)
 	local arrived, snapshot = InspectArrived(pending.unit, pending.guid)
 	if arrived or timedOut then
 		pendingInspect = nil
+		blizzardOpenHeard = pending.blizzardShown
 		OpenInspected(pending.unit, snapshot)
+		blizzardOpenHeard = nil
 	end
 end
 
@@ -540,6 +572,12 @@ local function AfterBlizzardInspect(inspectUnit)
 	Step("inspect hook: start")
 	--@end-do-not-package@
 	pendingInspect = nil
+	--@do-not-package@
+	if ns.SoundNote then
+		ns.SoundNote(("inspect hook: InspectFrame shown=%s, ours shown=%s"):format(
+			tostring(InspectFrame ~= nil and InspectFrame:IsShown()), tostring(ns.frame ~= nil and ns.frame:IsVisible())))
+	end
+	--@end-do-not-package@
 	if not inspectUnit then return end
 	local blizzard = PlayerSpellsFrame
 	local blizzardShown = blizzard ~= nil and blizzard:IsShown()
@@ -556,6 +594,9 @@ local function AfterBlizzardInspect(inspectUnit)
 	end
 	local pending = { unit = inspectUnit, guid = guid, blizzardShown = blizzardShown }
 	pendingInspect = pending
+	--@do-not-package@
+	if ns.SoundStep then ns.SoundStep("waiting", nil, "blizzardShown=" .. tostring(blizzardShown)) end
+	--@end-do-not-package@
 	-- By the clock, not a count of polls: each poll reads their whole tree, and timers only fire on a frame, so 30
 	-- polls of 0.1 s took well over 3 s in game (5 to 10 s for a player below level 10, 6 Dec).
 	local deadline = GetTime() + INSPECT_WAIT
@@ -592,13 +633,6 @@ ns.On("PLAYER_LOGIN", function()
 	end
 	if PlayerSpellsUtil and PlayerSpellsUtil.InspectLoadout then
 		hooksecurefunc(PlayerSpellsUtil, "InspectLoadout", AfterBlizzardLink)
-	end
-	-- A post-hook on its OnShow method (its XML script calls self:OnShow), not HookScript: a script hook runs inside
-	-- Show() before the window's children get their OnShow, and Blizzard's talent panel then built itself tainted by
-	-- us on every opening (taint probe, 6 Dec), which its OnHide carried into the action bars. hooksecurefunc gives
-	-- the taint back once the hook returns.
-	if PlayerSpellsFrame and PlayerSpellsFrame.OnShow then
-		hooksecurefunc(PlayerSpellsFrame, "OnShow", function() blizzardShownAt = GetTime() end)
 	end
 	-- The view config is shared with the game's talent links (Tree.viewHolds): note when it's loaded by
 	-- anything but us. Post-hooks on the game's API, so its callers run as before.

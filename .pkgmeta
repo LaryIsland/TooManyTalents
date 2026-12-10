@@ -9,12 +9,13 @@ externals:
   libs/AceDB-3.0: https://repos.wowace.com/wow/ace3/trunk/AceDB-3.0
   libs/AceLocale-3.0: https://repos.wowace.com/wow/ace3/trunk/AceLocale-3.0
 
-# Images holds the README's screenshots. TaintProbe.lua is a dev-only probe; dev code inside shipped files sits in
-# do-not-package blocks instead. Nothing for development goes to players.
+# Images holds the README's screenshots. TaintProbe.lua and SoundProbe.lua are dev-only probes; dev code inside
+# shipped files sits in do-not-package blocks instead. Nothing for development goes to players.
 ignore:
   - Images
   - CHANGELOG-recent.md
   - TaintProbe.lua
+  - SoundProbe.lua
 
 # The release notes on CurseForge and GitHub, instead of a list of commit messages: the newest three versions of
 # CHANGELOG.md, cut by the release workflow (.github/workflows/release.yml) before it runs the packager.

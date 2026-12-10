@@ -24,8 +24,95 @@ local function Unspent(configID, treeID)
 	return currency and currency.quantity or 0
 end
 
+-- Short of points, the picks that reach the template's deepest talents soonest. Trees go most template points first.
+-- In each, a row gets only what opens the next, talents a later pick needs going first, and the deepest row gets all
+-- it wants; then the rest of the tree in tier order.
+local function Trim(model, plan, points, spent)
+	local wanted, picked = plan.wanted, {}
+	local function Take(nodeID, limit)
+		local take = math.min(wanted[nodeID] - (picked[nodeID] or 0), points, limit or points)
+		if take <= 0 then return 0 end
+		picked[nodeID] = (picked[nodeID] or 0) + take
+		points = points - take
+		return take
+	end
+
+	-- Talents that a later one in the template needs, through any chain of arrows.
+	local leadsOn = {}
+	local function Mark(nodeID)
+		local node = model.nodes[nodeID]
+		for _, sources in ipairs({ node.required, node.sufficient }) do
+			for _, sourceID in ipairs(sources) do
+				if model.nodes[sourceID] and not leadsOn[sourceID] then
+					leadsOn[sourceID] = true
+					Mark(sourceID)
+				end
+			end
+		end
+	end
+	for nodeID in pairs(wanted) do Mark(nodeID) end
+
+	local perTree, trees = {}, {}
+	for nodeID, rank in pairs(plan.template.ranks) do
+		local node = model.nodes[nodeID]
+		if node then perTree[node.tree] = (perTree[node.tree] or 0) + rank end
+	end
+	for tree in pairs(model.trees) do trees[#trees + 1] = tree end
+	table.sort(trees, function(a, b)
+		local pa, pb = perTree[a] or 0, perTree[b] or 0
+		if pa ~= pb then return pa > pb end
+		return a < b
+	end)
+
+	for _, tree in ipairs(trees) do
+		local rows, tiers = {}, {}
+		for _, nodeID in ipairs(plan.order) do
+			local node = model.nodes[nodeID]
+			if node.tree == tree then
+				if not rows[node.tier] then
+					rows[node.tier] = {}
+					tiers[#tiers + 1] = node.tier
+				end
+				table.insert(rows[node.tier], nodeID)
+			end
+		end
+
+		local inTree = spent[tree]
+		for i, tier in ipairs(tiers) do
+			if points <= 0 then break end
+			for _, nodeID in ipairs(rows[tier]) do
+				if leadsOn[nodeID] then inTree = inTree + Take(nodeID) end
+			end
+			local nextTier = tiers[i + 1]
+			if nextTier then
+				-- From this row, then the ones above it if this row can't open the next by itself.
+				for j = i, 1, -1 do
+					for _, nodeID in ipairs(rows[tiers[j]]) do
+						if inTree < nextTier then inTree = inTree + Take(nodeID, nextTier - inTree) end
+					end
+				end
+			else
+				for _, nodeID in ipairs(rows[tier]) do Take(nodeID) end
+			end
+		end
+
+		for _, tier in ipairs(tiers) do
+			for _, nodeID in ipairs(rows[tier]) do Take(nodeID) end
+		end
+	end
+
+	-- Run's passes buy in tier order, whatever the order things were picked in.
+	local order = {}
+	for _, nodeID in ipairs(plan.order) do
+		if picked[nodeID] then order[#order + 1] = nodeID end
+	end
+	plan.order, plan.wanted, plan.total, plan.count = order, picked, plan.count, 0
+	for _, take in pairs(picked) do plan.count = plan.count + take end
+end
+
 -- Whether the template can be applied now. Returns the plan, or nil and why not and whether that's a real problem
--- (shown in red) rather than just "not now".
+-- (shown in red) rather than just "not now". Short of points, the plan learns what they cover (plan.total is the
+-- template's whole count then).
 function Apply.Check(model, template)
 	if template.class ~= ns.PLAYER_CLASS then return nil end
 	if committing then return nil, L.APPLY_BUSY end
@@ -35,11 +122,13 @@ function Apply.Check(model, template)
 	-- Before comparing ranks: staged points count as yours, and would read as the template removing them.
 	if C_Traits.ConfigHasStagedChanges(configID) then return nil, L.APPLY_UNSAVED end
 
-	local wanted, order, count, fewer = {}, {}, 0, 0
+	local wanted, order, count, fewer, spent = {}, {}, 0, 0, {}
 	for _, nodeID in ipairs(model.order) do
 		local info = C_Traits.GetNodeInfo(configID, nodeID)
 		local current = info and info.ranksPurchased or 0
 		local target = template.ranks[nodeID] or 0
+		local tree = model.nodes[nodeID].tree
+		spent[tree] = (spent[tree] or 0) + current
 		if ns.Templates.HasMoreThan(template, nodeID, info) then
 			fewer = fewer + 1
 		elseif target > current then
@@ -56,9 +145,11 @@ function Apply.Check(model, template)
 		return nil, changeError and changeError ~= "" and changeError or L.APPLY_CANT_CHANGE
 	end
 	local unspent = Unspent(configID, model.treeID)
-	if count > unspent then return nil, L.APPLY_NEEDS_POINTS:format(count, unspent) end
+	if unspent <= 0 then return nil, L.APPLY_NO_POINTS end
 
-	return { configID = configID, wanted = wanted, order = order, count = count, template = template }
+	local plan = { configID = configID, wanted = wanted, order = order, count = count, template = template }
+	if count > unspent then Trim(model, plan, unspent, spent) end
+	return plan
 end
 
 local function Finish(message)
@@ -128,16 +219,25 @@ function Apply.Start(model, template)
 		if reason then UIErrorsFrame:AddExternalErrorMessage(reason) end
 		return
 	end
+	-- The dialog takes two format arguments: the counts go in here, as a name holding a % mustn't be formatted twice.
+	local text, arg1, arg2 = L.APPLY_CONFIRM, plan.count, template.name
+	if plan.total then
+		text, arg1, arg2 = L.APPLY_CONFIRM_PART:format(plan.count, plan.total, "%s"), template.name, nil
+	end
 	StaticPopup_ShowCustomGenericConfirmation({
-		text = L.APPLY_CONFIRM,
-		text_arg1 = plan.count,
-		text_arg2 = template.name,
+		text = text,
+		text_arg1 = arg1,
+		text_arg2 = arg2,
 		acceptText = YES,
 		cancelText = NO,
 		callback = function()
-			-- Things may have changed while the question was up.
+			-- Things may have changed while the question was up; a different count (a level gained) asks again.
 			local fresh = Apply.Check(model, template)
-			if fresh then Run(fresh) end
+			if fresh and fresh.count ~= plan.count then
+				Apply.Start(model, template)
+			elseif fresh then
+				Run(fresh)
+			end
 		end,
 	})
 end
